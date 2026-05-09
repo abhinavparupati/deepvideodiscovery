@@ -5,6 +5,7 @@ from dvd.dvd_core import DVDCoreAgent
 from dvd.utils import extract_answer
 from dvd.video_utils import load_video, decode_video_to_frames
 from dvd.frame_caption import process_video
+from src.agent.memory_augmented_agent import MemoryAugmentedDVD
 
 # Initialize FastMCP server
 mcp = FastMCP("dvd_agent")
@@ -68,8 +69,13 @@ def query_video(video_url: str, question: str) -> str:
     else:
         print(f"Captions already exist at {caption_file}.")
 
-    # Initialize DVDCoreAgent
-    print("Initializing DVDCoreAgent...")
+    # Initialize agent (baseline or memory-augmented)
+    print("Initializing agent...")
+    if config.MEMORY_ENABLED:
+        agent = MemoryAugmentedDVD(video_db_path, caption_file, config.MAX_ITERATIONS)
+        result = agent.answer_query(question, video_id)
+        return result.get("answer", "")
+
     agent = DVDCoreAgent(video_db_path, caption_file, config.MAX_ITERATIONS)
     print("Agent initialized.")
 

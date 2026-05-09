@@ -4,6 +4,7 @@ from urllib.parse import urlparse
 
 import cv2
 import yt_dlp
+from youtube_transcript_api import YouTubeTranscriptApi
 
 import dvd.config as config
 
@@ -116,21 +117,70 @@ def download_srt_subtitle(video_url: str, output_path: str):
     }
 
     with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-        info = ydl.extract_info(video_url, download=False)
-        video_id = info['id']
-        ydl.download([video_url])
+        try:
+            info = ydl.extract_info(video_url, download=False)
+            video_id = info['id']
+            ydl.download([video_url])
 
-    # Locate the downloaded subtitle file (yt-dlp names them as <id>.<lang>.srt)
-    downloaded_subtitle_path = None
-    for f in os.listdir(output_dir):
-        if f.startswith(video_id) and f.endswith(".srt"):
-            downloaded_subtitle_path = os.path.join(output_dir, f)
-            break
+            # Locate the downloaded subtitle file (yt-dlp names them as <id>.<lang>.srt)
+            downloaded_subtitle_path = None
+            for f in os.listdir(output_dir):
+                if f.startswith(video_id) and f.endswith(".srt"):
+                    downloaded_subtitle_path = os.path.join(output_dir, f)
+                    break
 
-    if downloaded_subtitle_path:
-        shutil.move(downloaded_subtitle_path, output_path)
-    else:
-        raise FileNotFoundError(f"Could not find SRT subtitle for {video_url}")
+            if downloaded_subtitle_path:
+                shutil.move(downloaded_subtitle_path, output_path)
+                return
+        except Exception:
+            pass
+
+    # Fallback: fetch any available transcript and serialize it to SRT.
+    video_id = video_url.split("v=")[-1].split("&")[0]
+    transcript_api = YouTubeTranscriptApi()
+    transcript_list = transcript_api.list(video_id)
+
+    transcript = None
+    try:
+        transcript = transcript_list.find_transcript(["en", "en-US", "en-GB"])
+    except Exception:
+        available_transcripts = []
+        for transcript_map in (
+            transcript_list.__dict__.get("_manually_created_transcripts", {}),
+            transcript_list.__dict__.get("_generated_transcripts", {}),
+        ):
+            for transcript_item in transcript_map.values():
+                available_transcripts.append(transcript_item)
+        if available_transcripts:
+            transcript = available_transcripts[0]
+
+    if transcript is None:
+        raise FileNotFoundError(f"Could not find any transcript for {video_url}")
+
+    transcript_entries = transcript.fetch().to_raw_data()
+    with open(output_path, "w", encoding="utf-8") as handle:
+        for idx, entry in enumerate(transcript_entries, start=1):
+            start = float(entry["start"])
+            duration = float(entry.get("duration", 0.0))
+            end = start + duration
+
+            start_hours = int(start // 3600)
+            start_minutes = int((start % 3600) // 60)
+            start_seconds = int(start % 60)
+            start_millis = int(round((start - int(start)) * 1000))
+
+            end_hours = int(end // 3600)
+            end_minutes = int((end % 3600) // 60)
+            end_seconds = int(end % 60)
+            end_millis = int(round((end - int(end)) * 1000))
+
+            text = str(entry.get("text", "")).strip()
+            handle.write(f"{idx}\n")
+            handle.write(
+                f"{start_hours:02}:{start_minutes:02}:{start_seconds:02},{start_millis:03} --> "
+                f"{end_hours:02}:{end_minutes:02}:{end_seconds:02},{end_millis:03}\n"
+            )
+            handle.write(f"{text}\n\n")
 
 
 def decode_video_to_frames(video_path: str) -> str:

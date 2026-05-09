@@ -66,6 +66,34 @@ The core design of DVD includes:
 
 Note: Set up your configuration by updating the variables in  `config.py`.
 
+### Local, no-API setup
+
+You can run DVD without paying for an API by using a local OpenAI-compatible server for the language model and local sentence-transformer embeddings.
+
+1. Install a local model server such as Ollama.
+2. Pull a tool-capable instruct model, for example:
+   ```bash
+   ollama pull qwen2.5:3b-instruct
+   ```
+3. Set these environment variables in `.env`:
+   ```env
+   DVD_MODEL_PROVIDER=local
+   OPENAI_BASE_URL=http://127.0.0.1:11434/v1
+   OPENAI_API_KEY=
+   DVD_LOCAL_EMBEDDING_MODEL_NAME=all-MiniLM-L6-v2
+   DVD_MIN_SECONDS_BETWEEN_CALLS=0
+   ```
+4. Keep `LITE_MODE=true` to use subtitles only and avoid vision-model calls.
+
+For a CPU-only laptop with 16 GB RAM, prefer a 3B instruct model or another small quantized model. A 7B model can work, but it will usually be slow and may push memory usage too high.
+
+If your local server uses a different OpenAI-compatible endpoint, point `OPENAI_BASE_URL` at that server instead.
+
+On Windows, run the project with the virtual environment interpreter so you do not fall back to system Python 3.13:
+```powershell
+.\.venv\Scripts\python.exe local_run.py <video_url> "<question>"
+```
+
 ### Example
 
 The `local_run.py` script provides an example of how to run the Deep Video Discovery agent by providing a youtube url and question about it.

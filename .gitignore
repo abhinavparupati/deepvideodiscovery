@@ -212,4 +212,12 @@ marimo/_lsp/
 __marimo__/
 
 # Streamlit
-.streamlit/secrets.toml
+.streamlit/secrets.tomlresults_*/
+
+results_*
+
+EXECUTION_TRACE.md
+FILE_OPERATIONS_QUICK_REF.md
+PROJECT_REPORT.md
+github_copilot_prompts.md
+

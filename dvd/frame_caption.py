@@ -345,6 +345,7 @@ def process_video_lite(
             "caption": f"\n\nTranscript during this video clip: {text}.",
         }
     frame_captions["subject_registry"] = {}
+    os.makedirs(output_caption_folder, exist_ok=True)
     with open(
         os.path.join(output_caption_folder, "captions.json"), "w"
     ) as f:

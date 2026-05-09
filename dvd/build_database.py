@@ -11,17 +11,16 @@ import dvd.config as config
 from dvd.func_call_shema import doc as D
 from dvd.utils import AzureOpenAIEmbeddingService, call_openai_model_with_tools
 
-
 def frame_inspect_tool(
-    database: A[NanoVectorDB, D("The database containing video metadata. Must be an instance of NanoVectorDB.")], 
-    question: A[str, D("The specific detailed question to ask about the video content during the specified time ranges. No need to add time ranges in the question.")], 
-    time_ranges_hhmmss: A[list[tuple], D("A list of tuples containing start and end times in HH:MM:SS format. If the time range is longer than 50 seconds, the function samples 50 evenly distributed frames.  Otherwise, it uses all frames within the specified range.")], 
+    database: A[NanoVectorDB, D("The database containing video metadata. Must be an instance of NanoVectorDB.")],
+    question: A[str, D("The specific detailed question to ask about the video content during the specified time ranges. No need to add time ranges in the question.")],
+    time_ranges_hhmmss: A[list[tuple], D("A list of tuples containing start and end times in HH:MM:SS format. If the time range is longer than 50 seconds, the function samples 50 evenly distributed frames.  Otherwise, it uses all frames within the specified range.")],
 ) -> str:
     """
     Crop the video frames based on the time ranges and ask the model a detailed question about the cropped video clips.
     Returns:
-        str: The model's response to the question. If no relevant content is found within the time range,
-             returns an error message: "Error: Cannot find corresponding result in the given time range."
+        str: The model's response to the question. If no relevant content is found within the time range, 
+             returns an error message: "Error: Cannot find corresponding result in the given time range." 
     """
 
     assert isinstance(database, NanoVectorDB), "Database must be an instance of NanoVectorDB"
@@ -177,11 +176,30 @@ def global_browse_tool(
         for i, data in enumerate(results)
     ]
     captions = sorted(captions, key=lambda x: x[0])
-    captions = "\n".join([cap[1] for cap in captions])
+    captions_only = [cap[1] for cap in captions]
 
-    clip_captions = f"Here is the searched video clip scripts:\n\n" + captions
+    # Some OpenAI-compatible providers enforce strict request-size limits.
+    # Build prompt context with progressive backoff to avoid hard failures.
+    max_chars = int(os.environ.get("DVD_GLOBAL_BROWSE_MAX_CHARS", "24000"))
+
+    def build_context(limit: int) -> str:
+        chunks = []
+        size = 0
+        for text in captions_only[:limit]:
+            if size + len(text) > max_chars:
+                break
+            chunks.append(text)
+            size += len(text) + 1
+        return f"Here is the searched video clip scripts:\n\n" + "\n".join(chunks)
 
     # ask the question
+
+    user_prompt_template = (
+        "Below are descriptions of video clips, each with its corresponding timestamp. "
+        "Carefully review the sequence of events, the details and movements of objects, and the actions and poses of people. "
+        "Based on these observations, provide a thorough and specific answer to the following question, referencing key events and timestamps as appropriate.\n"
+        "Question: {question}\n\n{clip_captions}"
+    )
 
     input_msgs = [
         {
@@ -190,27 +208,33 @@ def global_browse_tool(
         },
         {
             "role": "user",
-            "content": (
-                "Below are descriptions of video clips, each with its corresponding timestamp. "
-                "Carefully review the sequence of events, the details and movements of objects, and the actions and poses of people. "
-                "Based on these observations, provide a thorough and specific answer to the following question, referencing key events and timestamps as appropriate.\n"
-                "Question: {question}\n\n{clip_captions}"
-            ),
+            "content": "",
         },
     ]
 
-    input_msgs[1]['content'] = input_msgs[1]['content'].format(question=query, clip_captions=clip_captions)
+    clip_limits = []
+    n = len(captions_only)
+    if n > 0:
+        clip_limits = sorted({min(n, config.GLOBAL_BROWSE_TOPK), min(n, 128), min(n, 64), min(n, 32), min(n, 16)}, reverse=True)
+    msgs = None
+    for limit in clip_limits:
+        clip_captions = build_context(limit)
+        input_msgs[1]['content'] = user_prompt_template.format(question=query, clip_captions=clip_captions)
+        msgs = call_openai_model_with_tools(
+            messages=input_msgs,
+            endpoints=config.AOAI_TOOL_VLM_ENDPOINT_LIST,
+            model_name=config.AOAI_TOOL_VLM_MODEL_NAME,
+            api_key=config.OPENAI_API_KEY,
+            temperature=0,
+            max_tokens=512,
+        )
+        if msgs is not None:
+            break
 
-    msgs = call_openai_model_with_tools(
-        messages=input_msgs,
-        endpoints=config.AOAI_TOOL_VLM_ENDPOINT_LIST,
-        model_name=config.AOAI_TOOL_VLM_MODEL_NAME,
-        api_key=config.OPENAI_API_KEY,
-        temperature=0,
-        max_tokens=512,
-    )
     if msgs is None:
-        raise ValueError("No response from the model")
+        fallback = "Unable to run global browse summary due provider token/request limits. Try clip_search_tool with narrower event descriptions."
+        subject_registry = database.get_additional_data()['subject_registry']
+        return json.dumps({'subject_registry': subject_registry, 'query_related_event': fallback})
 
     subject_registry = database.get_additional_data()['subject_registry']
     return json.dumps({'subject_registry': subject_registry, 'query_related_event': msgs["content"]})
@@ -238,7 +262,17 @@ def is_covered(d,N):
     return all(s==c and not (c:=e) for s,e in i) and c==N
 
 def init_single_video_db(video_caption_json_path, output_video_db_path, emb_dim):
-    vdb = NanoVectorDB(emb_dim, storage_file=output_video_db_path)
+    try:
+        vdb = NanoVectorDB(emb_dim, storage_file=output_video_db_path)
+    except AssertionError as exc:
+        if os.path.exists(output_video_db_path) and "Embedding dim mismatch" in str(exc):
+            print(
+                f"Database {output_video_db_path} was built with a different embedding dimension; rebuilding it for the current local model."
+            )
+            os.remove(output_video_db_path)
+            vdb = NanoVectorDB(emb_dim, storage_file=output_video_db_path)
+        else:
+            raise
     # with open(video_caption_json_path, "r") as f:
     #     captions = json.load(f)
     # subject_registry = captions.pop('subject_registry', captions.pop('character_registry', None))            
@@ -306,7 +340,8 @@ def preprocess_captions(caption_json_path):
         batch = scripts[i:i+batch_size]
         batched_scripts.append(batch)
     cap2emb_list = []
-    with multiprocessing.Pool(os.cpu_count() // 2) as pool:
+    worker_count = max(1, min(getattr(config, "EMBEDDING_WORKERS", 1), os.cpu_count() or 1))
+    with multiprocessing.Pool(worker_count) as pool:
         with tqdm(total=len(scripts), desc="Embedding captions...") as pbar:
             for result in pool.imap_unordered(
                 single_batch_embedding_task,

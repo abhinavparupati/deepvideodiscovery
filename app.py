@@ -5,6 +5,7 @@ from dvd.dvd_core import DVDCoreAgent
 from dvd.video_utils import load_video, decode_video_to_frames, download_srt_subtitle
 from dvd.frame_caption import process_video, process_video_lite
 from dvd.utils import extract_answer
+from src.agent.memory_augmented_agent import MemoryAugmentedDVD
 
 ########################################################################
 # Helper functions
@@ -73,6 +74,20 @@ def solve(video_url: str, question: str):
         _, caption_file, video_db_path = _prepare_video_assets(video_url)
         
         yield "🤖 **Initializing DVD agent...**"
+
+        if config.MEMORY_ENABLED:
+            agent = MemoryAugmentedDVD(video_db_path, caption_file, config.MAX_ITERATIONS)
+            result = agent.answer_query(question, video_id=os.path.basename(os.path.dirname(video_db_path)))
+            answer = result.get("answer", "")
+            source = result.get("source", "reasoning")
+            latency = result.get("latency", 0.0)
+            accumulated_text = "### 🎯 Analysis Process:\n"
+            accumulated_text += f"\n\n**🔍 Source:** `{source}`"
+            accumulated_text += f"\n\n**⏱️ Latency:** `{latency:.3f}s`"
+            accumulated_text += f"\n\n### 📃✅ **Final Answer:**\n\n{answer}"
+            yield accumulated_text
+            return
+
         agent = DVDCoreAgent(video_db_path, caption_file, config.MAX_ITERATIONS)
 
         accumulated_text = "### 🎯 Analysis Process:\n"
